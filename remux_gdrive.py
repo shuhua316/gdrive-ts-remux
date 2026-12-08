@@ -517,7 +517,7 @@ def main():
 
     # 通知策略：有未删原 TS 或失败必发；演练模式必发一条测试回执；全正常则静默
     if retained_list or failed_list:
-        lines = [f"⚠️ GDrive TS→MP4 有未删除或失败文件", f"目录：{TARGET_DIR}", f"统计：{summary}"]
+        lines = ["⚠️ GDrive TS→MP4 有未删除或失败文件", f"目录：{TARGET_DIR}", f"统计：{summary}"]
         if retained_list:
             lines.append(f"\n🟡 已生成 MP4 但保留原 .ts（{len(retained_list)} 个）：")
             lines.extend(f"- {x}" for x in retained_list)
@@ -526,7 +526,11 @@ def main():
             lines.extend(f"- {x}" for x in failed_list)
         send_telegram("\n".join(lines))
     elif DRY_RUN:
-        send_telegram(f"✅ GDrive TS→MP4 演练模式测试成功\n目录：{TARGET_DIR}\n统计：{summary}\n（演练模式未删除任何原 .ts）")
+        send_telegram(f"✅ GDrive TS→MP4 演练模式完成\n目录：{TARGET_DIR}\n统计：{summary}\n（演练模式未删除任何原 .ts）")
+    elif stats["success"] > 0:
+        send_telegram(f"✅ GDrive TS→MP4 自动转码完成\n目录：{TARGET_DIR}\n统计：{summary}")
+    else:
+        send_telegram(f"💤 GDrive TS→MP4 定时巡检完成（无新文件）\n目录：{TARGET_DIR}\n统计：{summary}")
 
 
 if __name__ == "__main__":
