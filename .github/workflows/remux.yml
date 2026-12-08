@@ -2,8 +2,8 @@ name: Auto Remux GDrive TS to MP4
 
 on:
   schedule:
-    # 每 30 分钟自动巡检一次（如想省 GitHub 免费时长，可改为 '0 * * * *' 每小时一次）
-    - cron: '*/30 * * * *'
+    # 每 3 小时自动巡检一次（北京时间 02:00 / 05:00 / 08:00 / 11:00 / 14:00 / 17:00 / 20:00 / 23:00）
+    - cron: '0 */3 * * *'
   workflow_dispatch:
     inputs:
       dry_run:
@@ -13,7 +13,7 @@ on:
         type: choice
         options: ['false', 'true']
 
-# 并发锁：上一轮未结束时，下一轮排队，绝不双开冲突
+# 并发锁：上一轮未结束时，下一轮自动排队，绝不双开冲突
 concurrency:
   group: gdrive-ts-to-mp4-remux
   cancel-in-progress: false
@@ -22,10 +22,14 @@ jobs:
   remux:
     runs-on: ubuntu-latest
     timeout-minutes: 350
+    permissions:
+      contents: read
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+        with:
+          ref: main
 
       - name: Install FFmpeg & rclone
         run: |
