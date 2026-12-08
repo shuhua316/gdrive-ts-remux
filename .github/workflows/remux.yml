@@ -1,0 +1,53 @@
+name: Auto Remux GDrive TS to MP4
+
+on:
+  schedule:
+    # 每 30 分钟自动巡检一次（如想省 GitHub 免费时长，可改为 '0 * * * *' 每小时一次）
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: '演练模式（true=只转不删TS并推TG测试消息，false=正式运行）'
+        required: true
+        default: 'false'
+        type: choice
+        options: ['false', 'true']
+
+# 并发锁：上一轮未结束时，下一轮排队，绝不双开冲突
+concurrency:
+  group: gdrive-ts-to-mp4-remux
+  cancel-in-progress: false
+
+jobs:
+  remux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install FFmpeg & rclone
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg rclone
+
+      - name: Configure rclone
+        env:
+          RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
+        run: |
+          mkdir -p ~/.config/rclone
+          printf '%s\n' "$RCLONE_CONF" > ~/.config/rclone/rclone.conf
+          chmod 600 ~/.config/rclone/rclone.conf
+
+      - name: Run Auto Remux
+        env:
+          RCLONE_REMOTE: ${{ secrets.RCLONE_REMOTE }}
+          TARGET_DIR: Temp/DarkBC/LiveRecordings
+          RECURSIVE: "true"
+          DELETE_ORIGINAL: "true"
+          DRY_RUN: ${{ inputs.dry_run || 'false' }}
+          MIN_FILE_AGE_SEC: "300"
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+        run: python3 remux_gdrive.py
