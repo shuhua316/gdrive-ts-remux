@@ -21,7 +21,7 @@ concurrency:
 jobs:
   remux:
     runs-on: ubuntu-latest
-    timeout-minutes: 350
+    timeout-minutes: 120
     permissions:
       contents: read
 
@@ -47,11 +47,12 @@ jobs:
       - name: Run Auto Remux
         env:
           RCLONE_REMOTE: ${{ secrets.RCLONE_REMOTE }}
-          TARGET_DIR: Temp/DarkBC/LiveRecordings
+          TARGET_DIR: ${{ secrets.TARGET_DIR }}
           RECURSIVE: "true"
           DELETE_ORIGINAL: "true"
           DRY_RUN: ${{ inputs.dry_run || 'false' }}
           MIN_FILE_AGE_SEC: "300"
+          MAX_RUN_SECONDS: "5400"
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
         run: python3 remux_gdrive.py
