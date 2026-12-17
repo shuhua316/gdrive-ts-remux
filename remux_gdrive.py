@@ -13,8 +13,8 @@ from datetime import datetime
 from pathlib import Path
 
 # ================= 全局配置区（由 GitHub Actions 环境变量控制） =================
-RCLONE_REMOTE = os.getenv("RCLONE_REMOTE", "gdrive").strip().rstrip(":")
-TARGET_DIR = os.getenv("TARGET_DIR", "Temp/DarkBC/LiveRecordings").strip("/")
+RCLONE_REMOTE = os.getenv("RCLONE_REMOTE", "").strip().rstrip(":")
+TARGET_DIR = os.getenv("TARGET_DIR", "").strip("/")
 RECURSIVE = os.getenv("RECURSIVE", "true").lower() == "true"
 
 DELETE_ORIGINAL = os.getenv("DELETE_ORIGINAL", "true").lower() == "true"
@@ -23,7 +23,7 @@ MIN_FILE_AGE_SEC = int(os.getenv("MIN_FILE_AGE_SEC", "300"))       # 仅处理�
 FFMPEG_TIMEOUT = int(os.getenv("FFMPEG_TIMEOUT", "1800"))          # 单文件单策略超时（秒）
 MIN_SIZE_RATIO = float(os.getenv("MIN_SIZE_RATIO", "0.75"))        # 截断校验阈值
 MIN_CLEAN_RATIO = float(os.getenv("MIN_CLEAN_RATIO", "0.80"))      # 删原 TS 的最低 MP4/TS 体积比
-MAX_RUN_SECONDS = int(os.getenv("MAX_RUN_SECONDS", "16200"))       # 单次运行软上限 4.5 小时（留足退出余量）
+MAX_RUN_SECONDS = int(os.getenv("MAX_RUN_SECONDS", "5400"))        # 单次运行软上限 1.5 小时（摊平公开库单次负载）
 MAX_FAIL_RETRIES = int(os.getenv("MAX_FAIL_RETRIES", "2"))         # 坏文件最大自动重试次数（防死循环刷屏）
 
 TG_BOT_TOKEN = os.getenv("TG_BOT_TOKEN", "").strip()
@@ -34,6 +34,11 @@ REMOTE_ROOT = f"{RCLONE_REMOTE}:{TARGET_DIR}" if TARGET_DIR else f"{RCLONE_REMOT
 RCLONE_FLAGS = ["--tpslimit", "4", "--tpslimit-burst", "8"]
 FAIL_CACHE_NAME = ".remux_failed_cache.json"
 REMOTE_FAIL_CACHE = f"{REMOTE_ROOT}/{FAIL_CACHE_NAME}"
+
+
+def mask_name(path: str) -> str:
+    """将真实路径/文件名转换为固定长度匿名编号，供公开日志输出"""
+    return "item_" + hashlib.sha256(path.encode("utf-8")).hexdigest()[:8]
 
 
 def run_rclone(args: list[str], timeout: int = 300, retries: int = 3) -> subprocess.CompletedProcess:
@@ -116,10 +121,9 @@ def send_telegram(text: str):
                 if resp.status != 200:
                     print(f"[Telegram] 返回异常状态码: {resp.status}", flush=True)
         except urllib.error.HTTPError as e:
-            err_body = e.read().decode("utf-8", errors="replace")
-            print(f"[Telegram] 发送失败 HTTP {e.code}: {err_body}", flush=True)
+            print(f"[Telegram] 发送失败 HTTP {e.code}", flush=True)
         except Exception as e:
-            print(f"[Telegram] 发送异常: {e}", flush=True)
+            print(f"[Telegram] 发送异常: {type(e).__name__}", flush=True)
 
 
 def load_fail_cache(work_dir: Path) -> dict:
@@ -148,7 +152,7 @@ def save_fail_cache(work_dir: Path, cache: dict):
         local_cache.write_text(json.dumps(cache, ensure_ascii=False, indent=2), encoding="utf-8")
         run_rclone(["copyto", str(local_cache), REMOTE_FAIL_CACHE], timeout=60, retries=2)
     except Exception as e:
-        print(f"[警告] 保存失败记录缓存时出错: {e}", flush=True)
+        print(f"[警告] 保存失败记录缓存时出错 ({type(e).__name__})", flush=True)
 
 
 def probe_media(path: Path) -> dict:
@@ -296,12 +300,15 @@ def safe_trash_ts(
 
 
 def main():
+    if not RCLONE_REMOTE or not TARGET_DIR:
+        raise SystemExit("缺少 RCLONE_REMOTE 或 TARGET_DIR 环境变量，已中止以防误扫网盘根目录。")
+
     t0 = time.time()
-    print(f"开始巡检：{REMOTE_ROOT} | RECURSIVE={RECURSIVE} | DELETE={DELETE_ORIGINAL} | DRY_RUN={DRY_RUN}", flush=True)
+    print(f"开始巡检 | RECURSIVE={RECURSIVE} | DELETE={DELETE_ORIGINAL} | DRY_RUN={DRY_RUN}", flush=True)
 
     work_dir = Path(tempfile.mkdtemp(prefix="gdrive_remux_"))
-    retained_list = []   # 转换完成但未删原 .ts（需人工抽查或确认）
-    failed_list = []     # 转换/下载/上传彻底失败
+    retained_list = []   # 转换完成但未删原 .ts（仅推送至 Telegram）
+    failed_list = []     # 转换/下载/上传彻底失败（仅推送至 Telegram）
     stats = {"success": 0, "warning": 0, "skipped": 0, "too_new": 0, "failed": 0, "trashed": 0, "muted_fail": 0}
 
     try:
@@ -316,7 +323,7 @@ def main():
             ):
                 try:
                     run_rclone(["deletefile", "--drive-use-trash=true", f"{REMOTE_ROOT}/{item['Path']}"], timeout=60, retries=1)
-                    print(f"[清理残留] {item['Path']}", flush=True)
+                    print(f"[清理残留] {mask_name(item['Path'])}", flush=True)
                 except Exception:
                     pass
 
@@ -346,7 +353,7 @@ def main():
                 continue
             dst_rel = item["Path"][:-3] + ".mp4"
             if dst_rel.lower() in seen_dsts:
-                print(f"[跳过冲突] 同目录大小写重名：{item['Path']}", flush=True)
+                print(f"[跳过冲突] 同目录大小写重名：{mask_name(item['Path'])}", flush=True)
                 retained_list.append(f"{item['Path']} | 同目录大小写重名冲突，已跳过并保留")
                 continue
             seen_dsts.add(dst_rel.lower())
@@ -360,6 +367,7 @@ def main():
                 break
 
             rel_ts = item["Path"]
+            tag = mask_name(rel_ts)
             rel_mp4 = rel_ts[:-3] + ".mp4"
             remote_ts = f"{REMOTE_ROOT}/{rel_ts}"
             remote_mp4 = f"{REMOTE_ROOT}/{rel_mp4}"
@@ -369,26 +377,26 @@ def main():
             # 上传冷却检查：正在上传或刚上传不足 5 分钟的文件跳过
             age_sec = time.time() - parse_rfc3339(item["ModTime"])
             if age_sec < MIN_FILE_AGE_SEC:
-                print(f"[{idx}/{len(ts_items)}] 暂跳过（上传冷却中，距修改 {age_sec:.0f}s）：{rel_ts}", flush=True)
+                print(f"[{idx}/{len(ts_items)}] 暂跳过（上传冷却中，距修改 {age_sec:.0f}s）：{tag}", flush=True)
                 stats["too_new"] += 1
                 continue
 
             # 如果同名 .mp4 已存在则跳过转换
             if rel_mp4.lower() in existing_mp4:
-                print(f"[{idx}/{len(ts_items)}] 跳过（云端已存在 .mp4）：{rel_ts}", flush=True)
+                print(f"[{idx}/{len(ts_items)}] 跳过（云端已存在 .mp4）：{tag}", flush=True)
                 stats["skipped"] += 1
                 continue
 
-            # 检查是否已达坏文件重试上限（防每30分钟死循环重试和刷屏）
+            # 检查是否已达坏文件重试上限（防死循环重试和刷屏）
             rec = fail_cache.get(file_id)
             if rec and rec.get("sig") == file_sig and rec.get("count", 0) >= MAX_FAIL_RETRIES:
-                print(f"[{idx}/{len(ts_items)}] 跳过（历史连续失败 {rec['count']} 次，已静默等待人工处理）：{rel_ts}", flush=True)
+                print(f"[{idx}/{len(ts_items)}] 跳过（历史连续失败 {rec['count']} 次，已静默等待人工处理）：{tag}", flush=True)
                 stats["muted_fail"] += 1
                 continue
 
             if item.get("Size", 0) <= 0:
                 reason = "源文件为 0 字节空文件"
-                print(f"[{idx}/{len(ts_items)}] 失败：{rel_ts} | {reason}", flush=True)
+                print(f"[{idx}/{len(ts_items)}] 失败：{tag} | {reason}", flush=True)
                 stats["failed"] += 1
                 prev = rec["count"] if (rec and rec.get("sig") == file_sig) else 0
                 fail_cache[file_id] = {"path": rel_ts, "sig": file_sig, "count": prev + 1, "err": reason}
@@ -458,7 +466,7 @@ def main():
 
                 # 4. 删前核验与安全回收
                 if warn_reason:
-                    print(f"[{idx}/{len(ts_items)}] 完成[警告保留TS]({used_strategy})：{rel_ts} | {warn_reason}", flush=True)
+                    print(f"[{idx}/{len(ts_items)}] 完成[警告保留TS]({used_strategy})：{tag} | {warn_reason}", flush=True)
                     retained_list.append(f"{rel_ts} | {warn_reason}（已生成 MP4，保留原 TS 待抽查）")
                     stats["warning"] += 1
                 else:
@@ -466,16 +474,17 @@ def main():
                     if trashed:
                         if not DRY_RUN:
                             stats["trashed"] += 1
-                        print(f"[{idx}/{len(ts_items)}] 成功({used_strategy})：{rel_ts} | {trash_msg}", flush=True)
+                        print(f"[{idx}/{len(ts_items)}] 成功({used_strategy})：{tag} | {trash_msg}", flush=True)
                     else:
-                        print(f"[{idx}/{len(ts_items)}] 完成[保留TS]({used_strategy})：{rel_ts} | {trash_msg}", flush=True)
+                        print(f"[{idx}/{len(ts_items)}] 完成[保留TS]({used_strategy})：{tag} | {trash_msg}", flush=True)
                         if DELETE_ORIGINAL:
                             retained_list.append(f"{rel_ts} | {trash_msg}")
                     stats["success"] += 1
 
             except Exception as e:
                 err_msg = str(e)
-                print(f"[{idx}/{len(ts_items)}] 失败：{rel_ts} | {err_msg}", flush=True)
+                # 公开日志不打印原始报错（防止 rclone 错误信息带出网盘路径），完整错误发到 Telegram
+                print(f"[{idx}/{len(ts_items)}] 失败：{tag} | 错误类型={type(e).__name__}（详情见 Telegram）", flush=True)
                 stats["failed"] += 1
                 prev = rec["count"] if (rec and rec.get("sig") == file_sig) else 0
                 new_cnt = prev + 1
@@ -501,9 +510,9 @@ def main():
 
     except Exception as fatal_err:
         err_text = f"🚨 GDrive 自动转码任务发生严重异常\n目录：{REMOTE_ROOT}\n错误：{fatal_err}"
-        print(err_text, flush=True)
+        print(f"🚨 自动转码任务发生严重异常（{type(fatal_err).__name__}），详细错误已推送 Telegram。", flush=True)
         send_telegram(err_text)
-        raise
+        raise SystemExit(1)
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
 
@@ -515,7 +524,7 @@ def main():
     )
     print(f"\n全部结束：{summary}", flush=True)
 
-    # 通知策略：有未删原 TS 或失败必发；演练模式必发一条测试回执；全正常则静默
+    # 通知策略（发往私有 Telegram，保留真实目录与文件名）
     if retained_list or failed_list:
         lines = ["⚠️ GDrive TS→MP4 有未删除或失败文件", f"目录：{TARGET_DIR}", f"统计：{summary}"]
         if retained_list:
